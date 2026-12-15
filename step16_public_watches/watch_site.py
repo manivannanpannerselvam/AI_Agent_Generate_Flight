@@ -8,7 +8,7 @@ Run from the project root:
 GET  /                 the "create watch" form
 POST /watch            validates, saves a PENDING watch, emails a confirm link
 GET  /confirm/{token}  shows a Confirm button        (GET changes nothing: mail scanners pre-open links)
-POST /confirm/{token}  pending -> active              (the daily job only searches ACTIVE watches)
+POST /confirm/{token}  pending -> active + FIRST SEARCH NOW (then the daily job takes over)
 GET  /stop/{token}     shows a Stop button
 POST /stop/{token}     active/pending -> stopped
 GET  /review/{token}   approve / reject (Step 15)
@@ -19,7 +19,7 @@ from html import escape
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import Request
+from fastapi import BackgroundTasks, Request
 from fastapi.responses import HTMLResponse
 
 HERE = Path(__file__).resolve().parent
@@ -29,8 +29,10 @@ for folder in (HERE, ROOT / "step15_daily_scheduler", ROOT / "step14_price_watch
 load_dotenv()
 
 import db                                                       # noqa: E402
-from daily_app import app, page                                 # noqa: E402  reuse the Step 15 app
+import ui                                                       # noqa: E402  the shared look
+from daily_app import app, page, message_page                   # noqa: E402  reuse the Step 15 app
 from flight_agent_watch import send_gmail                       # noqa: E402
+from run_daily import run_one                                   # noqa: E402  first search right after confirming
 from watch_form import (validate, MAX_OPEN_PER_EMAIL,           # noqa: E402
                         MAX_NEW_PER_DAY, MAX_DAYS_AHEAD)
 from watch_links import (make_confirm_link, read_confirm,       # noqa: E402
@@ -38,35 +40,59 @@ from watch_links import (make_confirm_link, read_confirm,       # noqa: E402
 
 db.ensure_tables()
 
-FIELDS = [("source", "From (airport code)", "text", "SIN"), ("destination", "To (airport code)", "text", "TRZ"),
-          ("date", "Travel date", "date", ""), ("min_price", "Lowest price you care about (SGD)", "number", "100"),
-          ("max_price", "Highest price you will pay (SGD)", "number", "400"), ("email", "Your email", "email", "")]
+# (name, label, input type, placeholder, hint, width: "" = half a row, "full" = whole row)
+FIELDS = [("source", "From", "text", "SIN", "3-letter airport code", ""),
+          ("destination", "To", "text", "TRZ", "3-letter airport code", ""),
+          ("date", "Travel date", "date", "", "", "full"),
+          ("min_price", "Lowest price (SGD)", "number", "100", "", ""),
+          ("max_price", "Highest price (SGD)", "number", "400", "", ""),
+          ("email", "Your email", "email", "you@example.com", "We send a link to confirm it first.", "full")]
 
 
 def form_page(values: dict, errors: dict, status: int = 200) -> HTMLResponse:
-    rows = ""
-    for key, label, kind, hint in FIELDS:
+    fields = ""
+    for key, label, kind, placeholder, hint, width in FIELDS:
         extra = ""
         if kind == "date":
             extra = (f" min='{date.today() + timedelta(days=1)}' "
                      f"max='{date.today() + timedelta(days=MAX_DAYS_AHEAD)}'")
-        err = f"<br><small style='color:#b00'>{escape(errors[key])}</small>" if key in errors else ""
-        rows += (f"<p><label>{label}<br><input name='{key}' type='{kind}' size='32' placeholder='{hint}'"
-                 f" value='{escape(str(values.get(key, '')))}'{extra} required></label>{err}</p>")
-    general = f"<p style='color:#b00'>{escape(errors['general'])}</p>" if "general" in errors else ""
+        if key in errors:
+            note = f"<span class='err'>{escape(errors[key])}</span>"
+        else:
+            note = f"<span class='hint'>{hint}</span>" if hint else ""
+        fields += (f"<label class='{width}'>{label}<input name='{key}' type='{kind}' placeholder='{placeholder}'"
+                   f" value='{escape(str(values.get(key, '')))}'{extra} required>{note}</label>")
+    general = f"<div class='alert'>{escape(errors['general'])}</div>" if "general" in errors else ""
     return page(
-        "<h2>Flight price watch</h2>"
-        "<p>Tell us the trip and your price range. Once a day we check the nonstop one-way fares and email you "
-        "when one fits. You approve it, then book on Google Flights yourself. We never book or take payment.</p>"
-        f"{general}<form method='post' action='/watch'>{rows}"
+        "<h2>Start watching a trip</h2>"
+        "<p class='sub'>Nonstop, one-way fares. You approve a fare, then book on Google Flights yourself. "
+        "We never book or take payment.</p>"
+        f"{general}<form method='post' action='/watch'><div class='grid'>{fields}</div>"
         "<input name='website' style='display:none' tabindex='-1' autocomplete='off'>"      # bot trap
-        "<button>Start watching</button></form>"
-        f"<p><small>Limits: {MAX_OPEN_PER_EMAIL} open watches and {MAX_NEW_PER_DAY} new watches a day per email. "
-        "We email you a link to confirm your address first.</small></p>", status)
+        "<button class='btn'>Start watching &#9992;</button></form>"
+        f"<p class='fine'>Limits: {MAX_OPEN_PER_EMAIL} open watches and {MAX_NEW_PER_DAY} new watches a day per email.</p>",
+        status)
 
 
-def notice(title: str, text: str, status: int = 200) -> HTMLResponse:
-    return page(f"<h3>{escape(title)}</h3><p>{text}</p>", status)
+def notice(title: str, text: str, status: int = 200, kind: str | None = None, button=None) -> HTMLResponse:
+    """A message card. Default colour: orange for errors (status 400+), blue otherwise."""
+    return message_page(kind or ("warn" if status >= 400 else "info"), escape(title), text, button, status)
+
+
+def action_card(kind: str, title: str, text: str, action: str, label: str) -> HTMLResponse:
+    """A message card with ONE button that POSTs (confirm / stop). GET pages never change anything."""
+    return HTMLResponse(ui.layout(ui.card(
+        f"<div class='icon {kind}'>{ui.ICONS[kind]}</div><h3>{escape(title)}</h3><p class='sub'>{text}</p>"
+        f"<form method='post' action='{action}'><button class='btn'>{label}</button></form>", "msg")))
+
+
+def active_card(w: dict) -> HTMLResponse:
+    """Shown after Confirm: what is happening now, and what happens next."""
+    return HTMLResponse(ui.layout(ui.card(
+        f"<div class='icon good'>{ui.ICONS['good']}</div><h3>Your watch is active</h3><p class='sub'>{describe(w)}</p>"
+        "<ol class='steps'><li class='done'><b>Email confirmed</b></li>"
+        "<li class='now'><b>Searching fares now</b><span>Your first email arrives in about a minute</span></li>"
+        "<li><b>Then once a day</b><span>8:00 AM Singapore time, only when a fare fits</span></li></ol>", "msg")))
 
 
 @app.get("/")
@@ -112,12 +138,12 @@ async def create_watch(request: Request):
         if created_now:
             db.delete_watch(watch_id)                         # do not keep a watch nobody was told about
         return form_page(clean, {"general": "We could not send the confirmation email. Check the address and try again."}, 502)
-    return notice("Check your email", f"We sent a confirmation link to <b>{escape(email)}</b>. "
-                  "Click it within 24 hours to start the watch.")
+    return notice("Check your email", f"We sent a confirmation link to <b>{escape(email)}</b>.<br>"
+                  "Click it within 24 hours to start the watch.<br><small>Can't find it? Look in your spam folder.</small>")
 
 
 def describe(w: dict) -> str:
-    return (f"{escape(w['source'])} &rarr; {escape(w['destination'])} on {w['travel_date']}, "
+    return (f"{escape(w['source'])} &rarr; {escape(w['destination'])} &middot; {w['travel_date']} &middot; "
             f"S${w['min_price']} to S${w['max_price']}")
 
 
@@ -128,22 +154,23 @@ def confirm_page(token: str):
     if not w:
         return notice("Invalid or expired link", "Create the watch again on the home page.", 400)
     if w["status"] == "active":
-        return notice("Already confirmed", f"This watch is active: {describe(w)}.")
+        return notice("Already confirmed", f"This watch is active:<br>{describe(w)}", kind="good")
     if w["status"] != "pending":
         return notice("This watch is no longer waiting for confirmation", describe(w), 410)
-    return page(f"<h3>Start this watch?</h3><p>{describe(w)}</p>"
-                f"<form method='post' action='/confirm/{token}'><button>Confirm</button></form>")
+    return action_card("info", "Start this watch?", describe(w), f"/confirm/{token}", "Confirm")
 
 
 @app.post("/confirm/{token}")
-def confirm(token: str):
+def confirm(token: str, background: BackgroundTasks):
     watch_id = read_confirm(token)
     w = db.get_watch(watch_id) if watch_id else None
     if not w:
         return notice("Invalid or expired link", "Create the watch again on the home page.", 400)
-    if db.set_watch_status(watch_id, "active", only_from=("pending",)) or w["status"] == "active":
-        return notice("Watch is active", f"{describe(w)}.<br>The first check runs at the next 8:00 AM "
-                      "(Singapore time). You only get an email when a fare fits your range.")
+    if db.set_watch_status(watch_id, "active", only_from=("pending",)):
+        background.add_task(run_one, watch_id)          # first search NOW, after the page is sent
+        return active_card(w)
+    if w["status"] == "active":                         # second click: already active, no new search
+        return notice("Already active", f"{describe(w)}<br>Nothing more to do.", kind="good")
     return notice("This watch is no longer waiting for confirmation", describe(w), 410)
 
 
@@ -154,9 +181,8 @@ def stop_page(token: str):
     if not w:
         return notice("Invalid link", "This stop link is not valid.", 400)
     if w["status"] not in ("active", "pending"):
-        return notice("Already stopped", describe(w))
-    return page(f"<h3>Stop watching?</h3><p>{describe(w)}</p>"
-                f"<form method='post' action='/stop/{token}'><button>Stop watching</button></form>")
+        return notice("Already stopped", describe(w), kind="off", button=("Watch another trip", "/"))
+    return action_card("warn", "Stop watching?", describe(w), f"/stop/{token}", "Stop watching")
 
 
 @app.post("/stop/{token}")
@@ -166,4 +192,4 @@ def stop(token: str):
     if not w:
         return notice("Invalid link", "This stop link is not valid.", 400)
     db.set_watch_status(watch_id, "stopped", only_from=("active", "pending"))
-    return notice("Stopped", f"No more emails for {describe(w)}.")
+    return notice("Watch stopped", f"No more emails for<br>{describe(w)}", kind="off", button=("Watch another trip", "/"))

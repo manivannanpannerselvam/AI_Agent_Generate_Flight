@@ -38,6 +38,7 @@ from watch_links import make_stop_link             # noqa: E402
 class DailyState(TypedDict, total=False):
     watch_id: int
     email: str | None         # who gets the alerts (None = you)
+    first_search: bool        # True only for the very first search of a new watch
     source: str
     destination: str
     date: str
@@ -99,7 +100,30 @@ def build_graph(saver, search=fake_search, send_mail=send_gmail):
         return {"candidate": min(ok, key=lambda o: o["price"])}
 
     def route_on_candidate(state: DailyState) -> str:
-        return "send_alert_email" if state["candidate"] else END
+        if state["candidate"]:
+            return "send_alert_email"
+        # nothing fits: stay silent on daily runs, but on a NEW watch's first search tell the user
+        # (not when they just rejected everything: then `rejected` is not empty)
+        if state.get("first_search") and not state.get("rejected"):
+            return "send_first_status"
+        return END
+
+    def send_first_status(state: DailyState) -> dict:
+        """First search found nothing in range: say so, with today's cheapest price, so the user is not left guessing."""
+        route = f"{state['source']} -> {state['destination']}"
+        if state["options"]:
+            c = min(state["options"], key=lambda o: o["price"])
+            today = f"Cheapest right now: {c['airline']} at {c['depart']}, S${c['price']}."
+        else:
+            today = "We could not find any fares for this date today."
+        send_mail(
+            f"Watching {route} on {state['date']}: no fare in your range yet",
+            f"We checked {route} on {state['date']} just now.\n"
+            f"No fare fits your range of S${state['min_price']} to S${state['max_price']} yet.\n{today}\n\n"
+            "We will check again every day at 8:00 AM (Singapore time) and email you when one fits.\n"
+            f"\nStop watching this trip:\n{make_stop_link(state['watch_id'])}\n",
+            to=state.get("email"))
+        return {}
 
     def send_alert_email(state: DailyState, config: RunnableConfig) -> dict:
         c = state["candidate"]
@@ -139,12 +163,14 @@ def build_graph(saver, search=fake_search, send_mail=send_gmail):
     b = StateGraph(DailyState)
     for name, fn in [("search", search), ("save_history", save_history), ("pick_candidate", pick_candidate),
                      ("send_alert_email", send_alert_email), ("ask_approval", ask_approval),
+                     ("send_first_status", send_first_status),
                      ("reject", reject), ("send_booking_link", send_booking_link), ("finish_watch", finish_watch)]:
         b.add_node(name, fn)
     b.add_edge(START, "search")
     b.add_edge("search", "save_history")
     b.add_edge("save_history", "pick_candidate")
-    b.add_conditional_edges("pick_candidate", route_on_candidate, ["send_alert_email", END])
+    b.add_conditional_edges("pick_candidate", route_on_candidate, ["send_alert_email", "send_first_status", END])
+    b.add_edge("send_first_status", END)
     b.add_edge("send_alert_email", "ask_approval")
     b.add_conditional_edges("ask_approval", route_on_answer, ["send_booking_link", "reject"])
     b.add_edge("reject", "pick_candidate")
