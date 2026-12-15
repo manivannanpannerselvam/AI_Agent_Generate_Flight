@@ -21,6 +21,8 @@ ROUTER vs NODE (important!)
 - A NODE    : does work, RETURNS a state update (dict).
 - A ROUTER  : only DECIDES, RETURNS a string (a node name). It never changes state.
 """
+import sys
+from pathlib import Path
 from typing import TypedDict
 from langgraph.graph import StateGraph, START, END
 
@@ -42,7 +44,7 @@ MOCK_DB = {
         {"airline": "Vistara",   "price": 6100, "stops": 0, "link": "https://example.com/vistara/UK-832"},
     ],
     ("MAA", "IXZ"): [   # ONLY connecting flights
-        {"airline": "IndiGo",    "price": 7300, "stops": 1, "link": "https://example.com/indigo/6E-905"},
+        {"airline": "IndiGo",    "price": 6900, "stops": 1, "link": "https://example.com/indigo/6E-905"},
         {"airline": "Air India", "price": 6900, "stops": 1, "link": "https://example.com/airindia/AI-771"},
     ],
     # any other route -> no flights at all
@@ -119,7 +121,38 @@ builder.add_edge("no_flights_found", END)
 graph = builder.compile()
 
 
+GRAPH_TEXT = """
+GRAPH  (solid = fixed edge, [router] = conditional edge)
+
+START -> parse_input -> search_flights -- [route_after_search] --+
+   +-- "has_direct"      --> pick_cheapest_direct ----+
+   +-- "only_connecting" --> pick_cheapest_with_stop -+--> END
+   +-- "none"            --> no_flights_found --------+
+"""
+
+
+def show_graph() -> None:
+    """Print the graph as Mermaid text and save it to graph_auto.md.
+
+    View it: open graph_auto.md in VS Code (Markdown preview with a Mermaid
+    extension), or paste the text into https://mermaid.live
+    Dotted lines = conditional edges (labels are the router's return values).
+    """
+    mermaid = graph.get_graph().draw_mermaid()
+    print(mermaid)
+    out_file = Path(__file__).with_name("graph_auto.md")
+    out_file.write_text(f"```mermaid\n{mermaid}\n```\n")
+    print(f"Saved diagram to {out_file}")
+
+
 if __name__ == "__main__":
+    if "--graph" in sys.argv:
+        show_graph()
+        sys.exit(0)
+
+    # Always show the graph first, then run the scenarios.
+    print(GRAPH_TEXT)
+
     scenarios = [
         ("Scenario 1: direct flights exist", "maa", "del"),
         ("Scenario 2: only connecting flights", "maa", "ixz"),

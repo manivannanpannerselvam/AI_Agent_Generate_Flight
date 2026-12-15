@@ -30,7 +30,7 @@ class FlightState(TypedDict, total=False):
 
 # ---------- mock "airline" data ----------
 MOCK_FLIGHTS = [
-    {"airline": "IndiGo",    "price": 4800, "stops": 0, "dep": "06:10", "link": "https://example.com/indigo/6E-201"},
+    {"airline": "IndiGo",    "price": 3800, "stops": 0, "dep": "06:10", "link": "https://example.com/indigo/6E-201"},
     {"airline": "Air India", "price": 5600, "stops": 0, "dep": "09:30", "link": "https://example.com/airindia/AI-440"},
     {"airline": "SpiceJet",  "price": 4200, "stops": 1, "dep": "07:45", "link": "https://example.com/spicejet/SG-118"},
     {"airline": "Vistara",   "price": 4100, "stops": 0, "dep": "18:20", "link": "https://example.com/vistara/UK-832"},
@@ -73,7 +73,7 @@ graph = builder.compile()
 
 
 if __name__ == "__main__":
-    result = graph.invoke({"source": "maa", "destination": "del", "date": "2026-12-20"})
+    result = graph.invoke({"source": "test", "destination": "del test", "date": "2026-12-20"})
     best = result["best"]
     print("\nBest direct flight:")
     print(f"  {best['airline']}  Rs.{best['price']}  departs {best['dep']}")

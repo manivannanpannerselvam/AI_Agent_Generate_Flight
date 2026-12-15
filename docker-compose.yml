@@ -1,0 +1,49 @@
+# Four containers on one server:
+#   caddy  public door: HTTPS on ports 80/443, forwards to web
+#   web    the site (create watch, confirm, approve/reject, stop)
+#   db     PostgreSQL (data kept in a volume, survives restarts)
+# The daily 8 AM job is started by the server's cron: see DEPLOY.md
+# Secrets live in .env.production on the server (never in git, never in the image).
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: flight_agent
+      POSTGRES_USER: flight
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}
+      TZ: Asia/Singapore
+      PGTZ: Asia/Singapore
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flight -d flight_agent"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  web:
+    build: .
+    restart: unless-stopped
+    env_file: .env.production
+    depends_on:
+      db:
+        condition: service_healthy
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env.production}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - web
+
+volumes:
+  dbdata:
+  caddy_data:
