@@ -63,8 +63,24 @@ crontab -l | grep -v flight-price-watch | crontab -
 ```
 The server has its own empty database. Watches on your Mac are not copied.
 
+## Real or fake prices (`SEARCH_MODE`)
+`SEARCH_MODE` in `.env.production` decides which search the site and the daily job use:
+`real` uses one SerpApi search per watch, `fake` uses made-up prices and spends nothing.
+After you confirm a new watch, the **first search runs immediately** and the alert email follows within
+a minute. From the next day on, the 8:00 AM cron job searches once a day.
+After changing `.env.production`, restart: `docker compose --env-file .env.production up -d`.
+
+Demo for a video (check every 10 seconds, fake prices, Ctrl+C to stop):
+```
+docker compose --env-file .env.production run --rm web python step15_daily_scheduler/run_daily.py --fake --every 10
+```
+
 ## Update after a code change
-Repeat step 5, then `docker compose --env-file .env.production up -d --build`.
+If the server got the code with `git clone`: push from your Mac, then on the server
+```
+cd ~/app && git pull && docker compose --env-file .env.production up -d --build
+```
+(If you copied the code with rsync instead, repeat step 5, then run the `up -d --build` command.)
 
 ## Keep in mind
 - Never commit `.env.production`. Anyone with it can send email as you and read the database.
