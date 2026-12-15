@@ -1,0 +1,11 @@
+.venv
+.git
+.vscode
+.env
+.env.*
+**/__pycache__
+*.png
+*.log
+*.db
+.DS_Store
+C:Projectsflight-agent

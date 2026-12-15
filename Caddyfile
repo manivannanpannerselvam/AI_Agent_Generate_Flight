@@ -1,0 +1,4 @@
+# Caddy gets and renews the HTTPS certificate for {$DOMAIN} by itself
+{$DOMAIN} {
+	reverse_proxy web:8000
+}
