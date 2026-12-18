@@ -25,7 +25,7 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.types import interrupt
 
 ROOT = Path(__file__).resolve().parent.parent
-for folder in ("step15_daily_scheduler", "step14_price_watch", "step12_approve_from_email"):
+for folder in ("step15_daily_scheduler", "step14_price_watch", "step12_approve_from_email", "step17_explain_deal"):
     sys.path.append(str(ROOT / folder))
 load_dotenv()
 
@@ -33,6 +33,7 @@ import db                                          # noqa: E402
 from flight_agent_watch import send_gmail          # noqa: E402  Step 14 email sender
 from links import make_link                        # noqa: E402  Step 12 signed link
 from watch_links import make_stop_link             # noqa: E402
+from explain_deal import explain_deal, explain_today   # noqa: E402  Step 17: plain-language note
 
 
 class DailyState(TypedDict, total=False):
@@ -47,6 +48,7 @@ class DailyState(TypedDict, total=False):
     options: list[dict]
     rejected: dict            # option id -> price when you rejected it
     candidate: dict
+    explanation: str          # Step 17: plain-language note about the candidate ("" = none)
     answer: str
     message: str
     booking_link: str
@@ -99,9 +101,23 @@ def build_graph(saver, search=fake_search, send_mail=send_gmail):
             return {"candidate": {}, "message": "No new option in your price range today."}
         return {"candidate": min(ok, key=lambda o: o["price"])}
 
+    def explain(state: DailyState) -> dict:
+        """Step 17: Python facts -> LLM words -> number check. Never blocks the alert."""
+        try:
+            past = db.daily_cheapest(state["watch_id"])
+            c = state["candidate"]
+            if len(past) < 3:                   # too little history: compare with today's other options
+                return {"explanation": explain_today(c["price"], [o["price"] for o in state["options"]],
+                                                     state["min_price"], state["max_price"], c["airline"],
+                                                     f"{state['source']} -> {state['destination']}")}
+            return {"explanation": explain_deal(c["price"], past, state["min_price"], state["max_price"],
+                                                c["airline"], f"{state['source']} -> {state['destination']}")}
+        except Exception:
+            return {"explanation": ""}
+
     def route_on_candidate(state: DailyState) -> str:
         if state["candidate"]:
-            return "send_alert_email"
+            return "explain"
         # nothing fits: stay silent on daily runs, but on a NEW watch's first search tell the user
         # (not when they just rejected everything: then `rejected` is not empty)
         if state.get("first_search") and not state.get("rejected"):
@@ -128,9 +144,11 @@ def build_graph(saver, search=fake_search, send_mail=send_gmail):
     def send_alert_email(state: DailyState, config: RunnableConfig) -> dict:
         c = state["candidate"]
         route = f"{state['source']} -> {state['destination']}"
+        note = f"\n{state['explanation']}\n" if state.get("explanation") else ""
         send_mail(
             f"Flight alert: {route} on {state['date']} S${c['price']} ({c['airline']} {c['depart']})",
             f"{c['airline']}, departs {c['depart']}, S${c['price']}\nRoute: {route}\nTravel date: {state['date']}\n"
+            f"{note}"
             f"\nApprove or reject (valid 24 hours):\n{make_link(config['configurable']['thread_id'])}\n"
             f"\nStop watching this trip:\n{make_stop_link(state['watch_id'])}\n",
             to=state.get("email"))
@@ -162,14 +180,15 @@ def build_graph(saver, search=fake_search, send_mail=send_gmail):
 
     b = StateGraph(DailyState)
     for name, fn in [("search", search), ("save_history", save_history), ("pick_candidate", pick_candidate),
-                     ("send_alert_email", send_alert_email), ("ask_approval", ask_approval),
+                     ("explain", explain), ("send_alert_email", send_alert_email), ("ask_approval", ask_approval),
                      ("send_first_status", send_first_status),
                      ("reject", reject), ("send_booking_link", send_booking_link), ("finish_watch", finish_watch)]:
         b.add_node(name, fn)
     b.add_edge(START, "search")
     b.add_edge("search", "save_history")
     b.add_edge("save_history", "pick_candidate")
-    b.add_conditional_edges("pick_candidate", route_on_candidate, ["send_alert_email", "send_first_status", END])
+    b.add_conditional_edges("pick_candidate", route_on_candidate, ["explain", "send_first_status", END])
+    b.add_edge("explain", "send_alert_email")
     b.add_edge("send_first_status", END)
     b.add_edge("send_alert_email", "ask_approval")
     b.add_conditional_edges("ask_approval", route_on_answer, ["send_booking_link", "reject"])
