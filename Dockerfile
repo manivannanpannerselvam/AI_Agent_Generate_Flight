@@ -15,6 +15,7 @@ COPY step12_approve_from_email ./step12_approve_from_email
 COPY step14_price_watch ./step14_price_watch
 COPY step15_daily_scheduler ./step15_daily_scheduler
 COPY step16_public_watches ./step16_public_watches
+COPY step17_explain_deal ./step17_explain_deal
 
 ENV PATH="/app/.venv/bin:$PATH"
 RUN useradd --create-home app && chown -R app /app
