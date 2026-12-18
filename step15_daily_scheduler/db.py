@@ -143,6 +143,16 @@ def save_prices(watch_id: int, options: list[dict]) -> None:
             [(watch_id, o["airline"], o["depart"], o["price"]) for o in options])
 
 
+def daily_cheapest(watch_id: int) -> list[int]:
+    """The cheapest fare of each EARLIER day (today excluded), oldest first. Used by Step 17."""
+    with connect() as c:
+        rows = c.execute(
+            "SELECT min(price) FROM price_history "
+            "WHERE watch_id=%s AND price IS NOT NULL AND searched_at::date < CURRENT_DATE "
+            "GROUP BY searched_at::date ORDER BY searched_at::date", (watch_id,)).fetchall()
+    return [r[0] for r in rows]
+
+
 def save_rejected(watch_id: int, rejected: dict) -> None:
     with connect() as c:
         c.execute("UPDATE watches SET rejected=%s WHERE id=%s", (Jsonb(rejected), watch_id))
